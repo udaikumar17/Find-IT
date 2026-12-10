@@ -5,25 +5,31 @@ import {
 import { FoundItem } from '../models/FoundItem.js';
 import { LostItem } from '../models/LostItem.js';
 import { Match } from '../models/Match.js';
+import { isValidUuid } from '../models/repository.js';
 import { serializeFoundItem, serializeLostItem } from '../utils/sanitize.js';
 
-function serializeMatch(match, requester) {
-  const obj = match.toObject ? match.toObject() : { ...match };
-  if (obj.lostItemId && typeof obj.lostItemId === 'object') {
-    obj.lostItemId = serializeLostItem(obj.lostItemId, requester);
-  }
-  if (obj.foundItemId && typeof obj.foundItemId === 'object') {
-    obj.foundItemId = serializeFoundItem(obj.foundItemId, requester);
-  }
-  return obj;
+async function hydrateAndSerializeMatch(match, requester) {
+  const [lostItem, foundItem] = await Promise.all([
+    LostItem.findById(match.lostItemId),
+    FoundItem.findById(match.foundItemId),
+  ]);
+  return {
+    ...match,
+    lostItemId: lostItem ? serializeLostItem(lostItem, requester) : match.lostItemId,
+    foundItemId: foundItem ? serializeFoundItem(foundItem, requester) : match.foundItemId,
+  };
 }
 
 export async function analyzeReport(req, res, next) {
   try {
     const { reportId } = req.params;
+    if (!isValidUuid(reportId)) {
+      return res.status(400).json({ error: 'Invalid report ID' });
+    }
+
     const lostItem = await LostItem.findById(reportId);
     if (lostItem) {
-      const isOwner = lostItem.userId.toString() === req.user._id.toString();
+      const isOwner = lostItem.userId === req.user.id;
       if (!isOwner && req.user.role !== 'admin') {
         return res.status(403).json({ error: 'Not authorized to analyze this report' });
       }
@@ -33,7 +39,7 @@ export async function analyzeReport(req, res, next) {
 
     const foundItem = await FoundItem.findById(reportId);
     if (foundItem) {
-      const isFinder = foundItem.finderId.toString() === req.user._id.toString();
+      const isFinder = foundItem.finderId === req.user.id;
       if (!isFinder && req.user.role !== 'admin') {
         return res.status(403).json({ error: 'Not authorized to analyze this report' });
       }
@@ -43,38 +49,30 @@ export async function analyzeReport(req, res, next) {
 
     return res.status(404).json({ error: 'Report not found' });
   } catch (err) {
-    if (err.name === 'CastError') {
-      return res.status(400).json({ error: 'Invalid report ID' });
-    }
     next(err);
   }
 }
 
 export async function getAllMatches(req, res, next) {
   try {
-    let query = {};
-    if (req.user.role !== 'admin') {
+    let matches;
+    if (req.user.role === 'admin') {
+      matches = await Match.findAll({ limit: 50 });
+    } else {
       const [myLost, myFound] = await Promise.all([
-        LostItem.find({ userId: req.user._id }).select('_id'),
-        FoundItem.find({ finderId: req.user._id }).select('_id'),
+        LostItem.findByUserId(req.user.id),
+        FoundItem.findByFinderId(req.user.id),
       ]);
-      query = {
-        $or: [
-          { lostItemId: { $in: myLost.map((i) => i._id) } },
-          { foundItemId: { $in: myFound.map((i) => i._id) } },
-        ],
-      };
+      matches = await Match.findByItemIds(
+        myLost.map((i) => i.id),
+        myFound.map((i) => i.id)
+      );
     }
 
-    const matches = await Match.find(query)
-      .populate('lostItemId')
-      .populate('foundItemId')
-      .sort({ overallScore: -1, createdAt: -1 })
-      .limit(50);
-
-    return res.json({
-      matches: matches.map((m) => serializeMatch(m, req.user)),
-    });
+    const serialized = await Promise.all(
+      matches.map((m) => hydrateAndSerializeMatch(m, req.user))
+    );
+    return res.json({ matches: serialized });
   } catch (err) {
     next(err);
   }
@@ -83,23 +81,19 @@ export async function getAllMatches(req, res, next) {
 export async function getMyMatches(req, res, next) {
   try {
     const [myLost, myFound] = await Promise.all([
-      LostItem.find({ userId: req.user._id }).select('_id'),
-      FoundItem.find({ finderId: req.user._id }).select('_id'),
+      LostItem.findByUserId(req.user.id),
+      FoundItem.findByFinderId(req.user.id),
     ]);
 
-    const matches = await Match.find({
-      $or: [
-        { lostItemId: { $in: myLost.map((i) => i._id) } },
-        { foundItemId: { $in: myFound.map((i) => i._id) } },
-      ],
-    })
-      .populate('lostItemId')
-      .populate('foundItemId')
-      .sort({ overallScore: -1, createdAt: -1 });
+    const matches = await Match.findByItemIds(
+      myLost.map((i) => i.id),
+      myFound.map((i) => i.id)
+    );
 
-    return res.json({
-      matches: matches.map((m) => serializeMatch(m, req.user)),
-    });
+    const serialized = await Promise.all(
+      matches.map((m) => hydrateAndSerializeMatch(m, req.user))
+    );
+    return res.json({ matches: serialized });
   } catch (err) {
     next(err);
   }
@@ -107,43 +101,43 @@ export async function getMyMatches(req, res, next) {
 
 export async function getMatchById(req, res, next) {
   try {
-    const match = await Match.findById(req.params.id)
-      .populate('lostItemId')
-      .populate('foundItemId');
+    if (!isValidUuid(req.params.id)) {
+      return res.status(400).json({ error: 'Invalid match ID' });
+    }
+    const match = await Match.findById(req.params.id);
     if (!match) {
       return res.status(404).json({ error: 'Match not found' });
     }
-    return res.json({ match: serializeMatch(match, req.user) });
+    return res.json({ match: await hydrateAndSerializeMatch(match, req.user) });
   } catch (err) {
-    if (err.name === 'CastError') {
-      return res.status(400).json({ error: 'Invalid match ID' });
-    }
     next(err);
   }
 }
 
 export async function rejectMatch(req, res, next) {
   try {
-    const match = await Match.findById(req.params.id)
-      .populate('lostItemId')
-      .populate('foundItemId');
+    if (!isValidUuid(req.params.id)) {
+      return res.status(400).json({ error: 'Invalid match ID' });
+    }
+    const match = await Match.findById(req.params.id);
     if (!match) {
       return res.status(404).json({ error: 'Match not found' });
     }
 
-    const isOwner =
-      match.lostItemId?.userId?.toString() === req.user._id.toString();
-    const isFinder =
-      match.foundItemId?.finderId?.toString() === req.user._id.toString();
+    const [lostItem, foundItem] = await Promise.all([
+      LostItem.findById(match.lostItemId),
+      FoundItem.findById(match.foundItemId),
+    ]);
+
+    const isOwner = lostItem?.userId === req.user.id;
+    const isFinder = foundItem?.finderId === req.user.id;
 
     if (!isOwner && !isFinder && req.user.role !== 'admin') {
       return res.status(403).json({ error: 'Not authorized to reject this match' });
     }
 
-    match.status = 'rejected';
-    await match.save();
-
-    return res.json({ match: serializeMatch(match, req.user) });
+    const updated = await Match.updateById(match.id, { status: 'rejected' });
+    return res.json({ match: await hydrateAndSerializeMatch(updated, req.user) });
   } catch (err) {
     next(err);
   }

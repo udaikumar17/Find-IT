@@ -18,9 +18,9 @@
 ## Technology Stack
 
 - **Frontend**: React 19, Vite, Tailwind CSS v4, React Router, Axios, Lucide React
-- **Backend**: Node.js, Express.js, MongoDB, Mongoose, JWT (`jsonwebtoken`), `bcryptjs`, `multer`, `sharp`, `helmet`, `express-rate-limit`
+- **Backend**: Node.js, Express.js, Supabase (`@supabase/supabase-js` PostgreSQL), JWT (`jsonwebtoken`), `bcryptjs`, `multer`, `sharp`, `helmet`, `express-rate-limit`
 - **Google Services**: Google Gemini API (`@google/genai`) for multimodal image analysis, image-to-image comparison, semantic NLU, and private verification question generation/evaluation
-- **Testing**: Vitest, Supertest, `mongodb-memory-server`
+- **Testing**: Vitest, Supertest
 
 ---
 
@@ -47,7 +47,7 @@ Each agent lives in its own module under `server/agents/`:
 
 ### 1. Prerequisites
 - Node.js `v20+` (tested on `v24.18.0`)
-- MongoDB (local `mongod` or MongoDB Atlas URI; if unavailable in dev/demo mode, `ALLOW_MEMORY_DB_FALLBACK=true` starts an automatic in-memory MongoDB instance)
+- A **Supabase** project (PostgreSQL). Run [`server/supabase/schema.sql`](server/supabase/schema.sql) in the Supabase SQL Editor to create tables and indexes. If Supabase credentials are omitted in dev/demo mode, `ALLOW_MEMORY_DB_FALLBACK=true` starts an automatic in-memory relational demo store.
 
 ### 2. Configure Environment Variables
 Copy `.env.example` to `.env` in the repository root and configure values:
@@ -58,7 +58,8 @@ cp .env.example .env
 
 Key variables:
 - `PORT=5000`
-- `MONGODB_URI=mongodb://127.0.0.1:27017/findit-ai`
+- `SUPABASE_URL=https://your-project-ref.supabase.co`
+- `SUPABASE_SERVICE_ROLE_KEY=<your-supabase-service-role-key>` *(backend-only; leave blank for local in-memory demo mode)*
 - `JWT_SECRET=<your-strong-secret>`
 - `GEMINI_API_KEY=<your-google-gemini-api-key>` *(optional — leave blank to run in clearly labeled Simulated Demo AI mode)*
 - `UPLOAD_DIR=` *(defaults to OS temp directory outside the Git repository)*

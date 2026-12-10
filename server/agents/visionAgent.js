@@ -54,7 +54,7 @@ export async function analyzeItemImage({ imageUrl, imageHash, itemContext = {} }
   const start = Date.now();
 
   if (imageHash) {
-    const cached = await ImageAnalysisCache.findOne({ imageHash }).lean();
+    const cached = await ImageAnalysisCache.findByHash(imageHash);
     if (cached) {
       return {
         ...cached.analysis,
@@ -112,11 +112,11 @@ export async function analyzeItemImage({ imageUrl, imageHash, itemContext = {} }
       };
 
       if (imageHash) {
-        await ImageAnalysisCache.updateOne(
-          { imageHash },
-          { $setOnInsert: { imageHash, analysis: result, provider: 'gemini' } },
-          { upsert: true }
-        );
+        await ImageAnalysisCache.saveIfMissing({
+          imageHash,
+          analysis: result,
+          provider: 'gemini',
+        });
       }
 
       return {
@@ -128,11 +128,11 @@ export async function analyzeItemImage({ imageUrl, imageHash, itemContext = {} }
 
   const simulated = buildSimulatedImageAnalysis({ ...itemContext, imageUrl });
   if (imageHash) {
-    await ImageAnalysisCache.updateOne(
-      { imageHash },
-      { $setOnInsert: { imageHash, analysis: simulated, provider: 'simulated' } },
-      { upsert: true }
-    );
+    await ImageAnalysisCache.saveIfMissing({
+      imageHash,
+      analysis: simulated,
+      provider: 'simulated',
+    });
   }
 
   return {

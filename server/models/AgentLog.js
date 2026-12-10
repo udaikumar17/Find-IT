@@ -1,52 +1,53 @@
-import mongoose from 'mongoose';
+import { deleteAllRows, findManyRows, insertRow } from './repository.js';
 
-const agentLogSchema = new mongoose.Schema(
-  {
-    workflowId: {
-      type: String,
-      default: '',
-      index: true,
-    },
-    stage: {
-      type: String,
-      default: '',
-    },
-    agentName: {
-      type: String,
-      required: true,
-      index: true,
-    },
-    task: {
-      type: String,
-      required: true,
-    },
-    inputReference: {
-      type: mongoose.Schema.Types.Mixed,
-      default: {},
-    },
-    output: {
-      type: mongoose.Schema.Types.Mixed,
-      default: {},
-    },
-    status: {
-      type: String,
-      enum: ['completed', 'simulated', 'failed'],
-      default: 'completed',
-    },
-    isSimulatedAI: {
-      type: Boolean,
-      default: false,
-    },
-    executionTime: {
-      type: Number,
-      default: 0,
-    },
+const TABLE = 'agent_logs';
+
+function mapAgentLog(row) {
+  if (!row) return null;
+  return {
+    id: row.id,
+    _id: row.id,
+    workflowId: row.workflow_id,
+    stage: row.stage,
+    agentName: row.agent_name,
+    task: row.task,
+    inputReference: row.input_reference,
+    output: row.output,
+    status: row.status,
+    isSimulatedAI: row.is_simulated_ai,
+    executionTime: row.execution_time,
+    createdAt: row.created_at,
+  };
+}
+
+export const AgentLog = {
+  async create(data) {
+    const row = await insertRow(TABLE, {
+      workflow_id: data.workflowId || '',
+      stage: data.stage || '',
+      agent_name: data.agentName,
+      task: data.task,
+      input_reference: data.inputReference || {},
+      output: data.output || {},
+      status: data.status || 'completed',
+      is_simulated_ai: Boolean(data.isSimulatedAI),
+      execution_time: data.executionTime || 0,
+    });
+    return mapAgentLog(row);
   },
-  {
-    timestamps: { createdAt: true, updatedAt: true },
-  }
-);
 
-agentLogSchema.index({ createdAt: -1 });
+  async findMany({ agentName, limit = 100 } = {}) {
+    const eq = agentName ? { agent_name: agentName } : undefined;
+    const rows = await findManyRows(TABLE, {
+      eq,
+      orderBy: 'created_at',
+      ascending: false,
+      limit,
+    });
+    return rows.map(mapAgentLog);
+  },
 
-export const AgentLog = mongoose.model('AgentLog', agentLogSchema);
+  async clearAll() {
+    return deleteAllRows(TABLE);
+  },
+};

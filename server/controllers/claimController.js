@@ -4,31 +4,47 @@ import {
   processVerificationSubmission,
 } from '../agents/orchestratorAgent.js';
 import { Claim } from '../models/Claim.js';
+import { FoundItem } from '../models/FoundItem.js';
+import { LostItem } from '../models/LostItem.js';
 import { Match } from '../models/Match.js';
-import { cleanText, serializeClaim } from '../utils/sanitize.js';
+import { isValidUuid } from '../models/repository.js';
+import { cleanText, serializeClaim, serializeFoundItem, serializeLostItem } from '../utils/sanitize.js';
+
+async function hydrateClaim(claim, requester) {
+  const match = await Match.findById(claim.matchId);
+  let hydratedMatch = claim.matchId;
+  if (match) {
+    const [lost, found] = await Promise.all([
+      LostItem.findById(match.lostItemId),
+      FoundItem.findById(match.foundItemId),
+    ]);
+    hydratedMatch = {
+      ...match,
+      lostItemId: lost ? serializeLostItem(lost, requester) : match.lostItemId,
+      foundItemId: found ? serializeFoundItem(found, requester) : match.foundItemId,
+    };
+  }
+  return serializeClaim({ ...claim, matchId: hydratedMatch }, requester);
+}
 
 export async function createClaim(req, res, next) {
   try {
     const { matchId } = req.body;
-    if (!matchId) {
-      return res.status(400).json({ error: 'matchId is required' });
+    if (!matchId || !isValidUuid(matchId)) {
+      return res.status(400).json({ error: 'Valid matchId is required' });
     }
 
-    const match = await Match.findById(matchId)
-      .populate('lostItemId')
-      .populate('foundItemId');
+    const match = await Match.findById(matchId);
     if (!match) {
       return res.status(404).json({ error: 'Match record not found' });
     }
 
     if (match.status === 'rejected') {
-      return res
-        .status(400)
-        .json({ error: 'Cannot claim a rejected match' });
+      return res.status(400).json({ error: 'Cannot claim a rejected match' });
     }
 
-    const isOwner =
-      match.lostItemId?.userId?.toString() === req.user._id.toString();
+    const lostItem = await LostItem.findById(match.lostItemId);
+    const isOwner = lostItem?.userId === req.user.id;
     if (!isOwner && req.user.role !== 'admin') {
       return res.status(403).json({
         error: 'Only the student who reported the lost item can initiate a claim on this match',
@@ -44,22 +60,21 @@ export async function createClaim(req, res, next) {
       claim: serializeClaim(claim, req.user),
     });
   } catch (err) {
-    if (err.name === 'CastError') {
-      return res.status(400).json({ error: 'Invalid matchId' });
-    }
     next(err);
   }
 }
 
 export async function verifyClaim(req, res, next) {
   try {
+    if (!isValidUuid(req.params.id)) {
+      return res.status(400).json({ error: 'Invalid claim ID' });
+    }
     const claim = await Claim.findById(req.params.id);
     if (!claim) {
       return res.status(404).json({ error: 'Claim not found' });
     }
 
-    const isClaimant =
-      claim.claimantId.toString() === req.user._id.toString();
+    const isClaimant = claim.claimantId === req.user.id;
     if (!isClaimant && req.user.role !== 'admin') {
       return res.status(403).json({ error: 'Not authorized to verify this claim' });
     }
@@ -109,16 +124,11 @@ export async function verifyClaim(req, res, next) {
 
 export async function getMyClaims(req, res, next) {
   try {
-    const claims = await Claim.find({ claimantId: req.user._id })
-      .populate({
-        path: 'matchId',
-        populate: [{ path: 'lostItemId' }, { path: 'foundItemId' }],
-      })
-      .sort({ createdAt: -1 });
-
-    return res.json({
-      claims: claims.map((c) => serializeClaim(c, req.user)),
-    });
+    const claims = await Claim.findByClaimantId(req.user.id);
+    const hydrated = await Promise.all(
+      claims.map((c) => hydrateClaim(c, req.user))
+    );
+    return res.json({ claims: hydrated });
   } catch (err) {
     next(err);
   }
@@ -126,38 +136,36 @@ export async function getMyClaims(req, res, next) {
 
 export async function getClaimById(req, res, next) {
   try {
-    const claim = await Claim.findById(req.params.id).populate({
-      path: 'matchId',
-      populate: [{ path: 'lostItemId' }, { path: 'foundItemId' }],
-    });
+    if (!isValidUuid(req.params.id)) {
+      return res.status(400).json({ error: 'Invalid claim ID' });
+    }
+    const claim = await Claim.findById(req.params.id);
     if (!claim) {
       return res.status(404).json({ error: 'Claim not found' });
     }
 
-    const isClaimant =
-      claim.claimantId.toString() === req.user._id.toString();
+    const isClaimant = claim.claimantId === req.user.id;
     if (!isClaimant && req.user.role !== 'admin') {
       return res.status(403).json({ error: 'Not authorized to view this claim' });
     }
 
-    return res.json({ claim: serializeClaim(claim, req.user) });
+    return res.json({ claim: await hydrateClaim(claim, req.user) });
   } catch (err) {
-    if (err.name === 'CastError') {
-      return res.status(400).json({ error: 'Invalid claim ID' });
-    }
     next(err);
   }
 }
 
 export async function confirmHandover(req, res, next) {
   try {
+    if (!isValidUuid(req.params.id)) {
+      return res.status(400).json({ error: 'Invalid claim ID' });
+    }
     const claim = await Claim.findById(req.params.id);
     if (!claim) {
       return res.status(404).json({ error: 'Claim not found' });
     }
 
-    const isClaimant =
-      claim.claimantId.toString() === req.user._id.toString();
+    const isClaimant = claim.claimantId === req.user.id;
     if (!isClaimant && req.user.role !== 'admin') {
       return res.status(403).json({ error: 'Not authorized to confirm handover' });
     }

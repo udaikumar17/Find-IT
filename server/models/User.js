@@ -1,83 +1,94 @@
-import mongoose from 'mongoose';
 import bcrypt from 'bcryptjs';
+import {
+  countRows,
+  deleteAllRows,
+  findManyRows,
+  findOneRow,
+  findRowById,
+  insertRow,
+} from './repository.js';
 
-const userSchema = new mongoose.Schema(
-  {
-    name: {
-      type: String,
-      required: [true, 'Full name is required'],
-      trim: true,
-      minlength: 2,
-      maxlength: 100,
-    },
-    email: {
-      type: String,
-      required: [true, 'College email is required'],
-      unique: true,
-      lowercase: true,
-      trim: true,
-      match: [/^\S+@\S+\.\S+$/, 'Please provide a valid email address'],
-    },
-    studentId: {
-      type: String,
-      required: [true, 'Student ID is required'],
-      unique: true,
-      trim: true,
-      uppercase: true,
-      minlength: 3,
-      maxlength: 32,
-    },
-    password: {
-      type: String,
-      required: [true, 'Password is required'],
-      minlength: 6,
-      select: false,
-    },
-    department: {
-      type: String,
-      required: [true, 'Department is required'],
-      trim: true,
-      maxlength: 100,
-    },
-    year: {
-      type: String,
-      required: [true, 'Year of study is required'],
-      trim: true,
-      maxlength: 32,
-    },
-    role: {
-      type: String,
-      enum: ['student', 'admin'],
-      default: 'student',
-    },
-  },
-  {
-    timestamps: { createdAt: true, updatedAt: true },
-  }
-);
+const TABLE = 'users';
 
-userSchema.pre('save', async function hashPassword(next) {
-  if (!this.isModified('password')) return next();
-  const salt = await bcrypt.genSalt(10);
-  this.password = await bcrypt.hash(this.password, salt);
-  next();
-});
-
-userSchema.methods.comparePassword = async function comparePassword(candidate) {
-  return bcrypt.compare(candidate, this.password);
-};
-
-userSchema.methods.toSafeObject = function toSafeObject() {
+function mapUser(row) {
+  if (!row) return null;
   return {
-    id: this._id,
-    name: this.name,
-    email: this.email,
-    studentId: this.studentId,
-    department: this.department,
-    year: this.year,
-    role: this.role,
-    createdAt: this.createdAt,
+    id: row.id,
+    _id: row.id,
+    name: row.name,
+    email: row.email,
+    studentId: row.student_id,
+    department: row.department,
+    year: row.year,
+    role: row.role,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
   };
-};
+}
 
-export const User = mongoose.model('User', userSchema);
+export const User = {
+  async create({ name, email, studentId, password, department, year, role = 'student' }) {
+    if (!password || String(password).length < 6) {
+      const err = new Error('Password must be at least 6 characters long');
+      err.name = 'ValidationError';
+      throw err;
+    }
+
+    const salt = await bcrypt.genSalt(10);
+    const passwordHash = await bcrypt.hash(String(password), salt);
+
+    const row = await insertRow(TABLE, {
+      name: String(name).trim(),
+      email: String(email).trim().toLowerCase(),
+      student_id: String(studentId).trim().toUpperCase(),
+      password_hash: passwordHash,
+      department: String(department).trim(),
+      year: String(year).trim(),
+      role: role === 'admin' ? 'admin' : 'student',
+    });
+
+    return mapUser(row);
+  },
+
+  async findById(id) {
+    return mapUser(await findRowById(TABLE, id));
+  },
+
+  async findByEmailOrStudentId(email, studentId) {
+    const rows = await findManyRows(TABLE, {
+      orFilters: [
+        { type: 'eq', col: 'email', val: String(email).toLowerCase() },
+        { type: 'eq', col: 'student_id', val: String(studentId).toUpperCase() },
+      ],
+      limit: 1,
+    });
+    return mapUser(rows[0] || null);
+  },
+
+  async findByEmailWithPassword(email) {
+    const row = await findOneRow(TABLE, {
+      email: String(email).trim().toLowerCase(),
+    });
+    if (!row) return null;
+    return {
+      ...mapUser(row),
+      passwordHash: row.password_hash,
+      comparePassword(candidate) {
+        return bcrypt.compare(String(candidate || ''), row.password_hash);
+      },
+    };
+  },
+
+  async findAdmins() {
+    const rows = await findManyRows(TABLE, { eq: { role: 'admin' } });
+    return rows.map(mapUser);
+  },
+
+  async count() {
+    return countRows(TABLE);
+  },
+
+  async clearAll() {
+    return deleteAllRows(TABLE);
+  },
+};

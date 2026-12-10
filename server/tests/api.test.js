@@ -1,12 +1,10 @@
-import mongoose from 'mongoose';
 import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createApp } from '../app.js';
-import { connectDB, disconnectDB } from '../config/db.js';
+import { clearMemoryDatabase, connectDB, disconnectDB } from '../config/db.js';
 import { ImageAnalysisCache } from '../models/ImageAnalysisCache.js';
 import { User } from '../models/User.js';
 
-// Valid 1x1 PNG buffer for upload & Sharp compression tests
 const SAMPLE_PNG_BASE64 =
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
 
@@ -19,14 +17,16 @@ let foundId;
 let matchId;
 let claimId;
 
-describe('FindIt AI End-to-End API Integration Tests', () => {
+describe('FindIt AI End-to-End API Integration Tests (Supabase / Demo Store)', () => {
   beforeAll(async () => {
     process.env.NODE_ENV = 'test';
     process.env.ALLOW_MEMORY_DB_FALLBACK = 'true';
-    process.env.MONGODB_URI = 'mongodb://127.0.0.1:27099/findit-nonexistent-for-test';
+    process.env.SUPABASE_URL = '';
+    process.env.SUPABASE_SERVICE_ROLE_KEY = '';
+    clearMemoryDatabase();
     await connectDB();
     app = createApp();
-  }, 60000);
+  });
 
   afterAll(async () => {
     await disconnectDB();
@@ -72,7 +72,6 @@ describe('FindIt AI End-to-End API Integration Tests', () => {
     expect(goodLogin.status).toBe(200);
     expect(goodLogin.body.user.email).toBe('student1@campus.edu');
 
-    // Create admin directly in DB & test RBAC
     await User.create({
       name: 'Admin User',
       email: 'admin.test@campus.edu',
@@ -123,7 +122,6 @@ describe('FindIt AI End-to-End API Integration Tests', () => {
     const pngBuffer = Buffer.from(SAMPLE_PNG_BASE64, 'base64');
     const now = Date.now();
 
-    // Step 1: Student A reports lost backpack with image & private fact
     const lostRes = await request(app)
       .post('/api/lost')
       .set('Authorization', `Bearer ${studentAToken}`)
@@ -144,7 +142,6 @@ describe('FindIt AI End-to-End API Integration Tests', () => {
     expect(lostRes.body.item.imageUrl).toContain('/api/uploads/');
     lostId = lostRes.body.item._id;
 
-    // Step 2: Student B reports found backpack with image & private characteristics
     const foundRes = await request(app)
       .post('/api/found')
       .set('Authorization', `Bearer ${studentBToken}`)
@@ -165,11 +162,9 @@ describe('FindIt AI End-to-End API Integration Tests', () => {
     foundId = foundRes.body.item._id;
     matchId = foundRes.body.matches[0]._id;
 
-    // Verify SHA-256 image cache stored only 1 entry for identical image buffer
-    const cacheCount = await ImageAnalysisCache.countDocuments();
+    const cacheCount = await ImageAnalysisCache.count();
     expect(cacheCount).toBe(1);
 
-    // Privacy check: Student A fetching public found item MUST NOT see privateCharacteristics and ID numbers are masked
     const publicFoundRes = await request(app)
       .get(`/api/found/${foundId}`)
       .set('Authorization', `Bearer ${studentAToken}`);
@@ -177,7 +172,6 @@ describe('FindIt AI End-to-End API Integration Tests', () => {
     expect(publicFoundRes.body.item.privateCharacteristics).toBeUndefined();
     expect(publicFoundRes.body.item.description).not.toContain('99887766');
 
-    // Notifications check: Student A received match notification
     const notifRes = await request(app)
       .get('/api/notifications')
       .set('Authorization', `Bearer ${studentAToken}`);
@@ -191,19 +185,16 @@ describe('FindIt AI End-to-End API Integration Tests', () => {
     expect(readRes.status).toBe(200);
     expect(readRes.body.notification.isRead).toBe(true);
 
-    // Step 10: Student A initiates claim
     const claimRes = await request(app)
       .post('/api/claims')
       .set('Authorization', `Bearer ${studentAToken}`)
       .send({ matchId });
     expect(claimRes.status).toBe(201);
     claimId = claimRes.body.claim._id;
-    // Expected hints must NEVER be exposed to student claimant
     for (const q of claimRes.body.claim.verificationQuestions) {
       expect(q.expectedHint).toBeUndefined();
     }
 
-    // Wrong answer first -> failed attempt
     const wrongVerify = await request(app)
       .post(`/api/claims/${claimId}/verify`)
       .set('Authorization', `Bearer ${studentAToken}`)
@@ -217,7 +208,6 @@ describe('FindIt AI End-to-End API Integration Tests', () => {
     expect(wrongVerify.body.claim.verificationResults.verdict).toBe('failed');
     expect(wrongVerify.body.claim.attemptCount).toBe(1);
 
-    // Correct answer -> approved_pending_handover
     const rightVerify = await request(app)
       .post(`/api/claims/${claimId}/verify`)
       .set('Authorization', `Bearer ${studentAToken}`)
@@ -231,7 +221,6 @@ describe('FindIt AI End-to-End API Integration Tests', () => {
     expect(rightVerify.body.claim.status).toBe('approved_pending_handover');
     expect(rightVerify.body.claim.handoverCode).toBeTruthy();
 
-    // Step 13: Confirm handover recovery
     const recoverRes = await request(app)
       .post(`/api/claims/${claimId}/recover`)
       .set('Authorization', `Bearer ${adminToken}`)
@@ -239,7 +228,6 @@ describe('FindIt AI End-to-End API Integration Tests', () => {
     expect(recoverRes.status).toBe(200);
     expect(recoverRes.body.claim.status).toBe('recovered');
 
-    // Admin dashboard & agent logs monitoring check
     const adminDash = await request(app)
       .get('/api/admin/dashboard')
       .set('Authorization', `Bearer ${adminToken}`);

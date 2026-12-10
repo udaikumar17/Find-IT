@@ -42,7 +42,7 @@ export function createApp() {
       status: 'ok',
       aiMode: isGeminiConfigured() ? 'gemini' : 'simulated',
       geminiModel: isGeminiConfigured() ? config.geminiModel : 'mock-ai-provider',
-      databaseMode: isUsingMemoryDb() ? 'memory-demo' : 'mongodb',
+      databaseMode: isUsingMemoryDb() ? 'memory-supabase-demo' : 'supabase',
       categories: ITEM_CATEGORIES,
       campusLocations: CAMPUS_LOCATIONS.map((l) => l.name),
     });
@@ -52,10 +52,10 @@ export function createApp() {
     try {
       const [lostCount, foundCount, matchCount, recoveredCount] =
         await Promise.all([
-          LostItem.countDocuments({ isFlagged: false }),
-          FoundItem.countDocuments({ isFlagged: false }),
-          Match.countDocuments(),
-          Claim.countDocuments({ status: 'recovered' }),
+          LostItem.count({ is_flagged: false }),
+          FoundItem.count({ is_flagged: false }),
+          Match.count(),
+          Claim.count({ eq: { status: 'recovered' } }),
         ]);
 
       res.json({
@@ -70,7 +70,6 @@ export function createApp() {
     }
   });
 
-  // Serve uploaded images safely from outside the Git repository
   app.get('/api/uploads/:filename', (req, res) => {
     const safePath = resolveUploadedImagePath(`/api/uploads/${req.params.filename}`);
     if (!safePath) {

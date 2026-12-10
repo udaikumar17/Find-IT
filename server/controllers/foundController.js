@@ -2,6 +2,8 @@ import { ITEM_CATEGORIES } from '../config/campusLocations.js';
 import { processNewFoundItem } from '../agents/orchestratorAgent.js';
 import { processAndSaveImage } from '../middleware/upload.js';
 import { FoundItem } from '../models/FoundItem.js';
+import { isValidUuid } from '../models/repository.js';
+import { User } from '../models/User.js';
 import { cleanText, serializeFoundItem } from '../utils/sanitize.js';
 
 export async function createFoundItem(req, res, next) {
@@ -38,7 +40,7 @@ export async function createFoundItem(req, res, next) {
     const { imageUrl, imageHash } = await processAndSaveImage(req.file);
 
     const foundItem = await FoundItem.create({
-      finderId: req.user._id,
+      finderId: req.user.id,
       category,
       description,
       colour,
@@ -51,17 +53,15 @@ export async function createFoundItem(req, res, next) {
     });
 
     const workflow = await processNewFoundItem(foundItem);
+    const freshItem = (await FoundItem.findById(foundItem.id)) || foundItem;
 
     return res.status(201).json({
-      item: serializeFoundItem(foundItem, req.user),
+      item: serializeFoundItem(freshItem, req.user),
       workflowId: workflow.workflowId,
       matchesFound: workflow.matches.length,
       matches: workflow.matches,
     });
   } catch (err) {
-    if (err.name === 'ValidationError') {
-      return res.status(400).json({ error: err.message });
-    }
     next(err);
   }
 }
@@ -70,30 +70,16 @@ export async function getFoundItems(req, res, next) {
   try {
     const page = Math.max(1, Number(req.query.page) || 1);
     const limit = Math.min(50, Math.max(1, Number(req.query.limit) || 12));
-    const filter = { isFlagged: false };
-
-    if (req.query.category && ITEM_CATEGORIES.includes(req.query.category)) {
-      filter.category = req.query.category;
-    }
-    if (req.query.status) {
-      filter.status = req.query.status;
-    }
-    if (req.query.search) {
-      const q = cleanText(req.query.search, 80);
-      filter.$or = [
-        { description: { $regex: q, $options: 'i' } },
-        { foundLocation: { $regex: q, $options: 'i' } },
-        { colour: { $regex: q, $options: 'i' } },
-      ];
-    }
+    const category =
+      req.query.category && ITEM_CATEGORIES.includes(req.query.category)
+        ? req.query.category
+        : undefined;
+    const status = req.query.status || undefined;
+    const search = req.query.search ? cleanText(req.query.search, 80) : undefined;
 
     const [items, total] = await Promise.all([
-      FoundItem.find(filter)
-        .populate('finderId', 'name department')
-        .sort({ createdAt: -1 })
-        .skip((page - 1) * limit)
-        .limit(limit),
-      FoundItem.countDocuments(filter),
+      FoundItem.findMany({ category, status, search, isFlagged: false, limit, page }),
+      FoundItem.count({ is_flagged: false }),
     ]);
 
     return res.json({
@@ -112,9 +98,7 @@ export async function getFoundItems(req, res, next) {
 
 export async function getMyFoundItems(req, res, next) {
   try {
-    const items = await FoundItem.find({ finderId: req.user._id }).sort({
-      createdAt: -1,
-    });
+    const items = await FoundItem.findByFinderId(req.user.id);
     return res.json({
       items: items.map((doc) => serializeFoundItem(doc, req.user)),
     });
@@ -125,18 +109,22 @@ export async function getMyFoundItems(req, res, next) {
 
 export async function getFoundItemById(req, res, next) {
   try {
-    const item = await FoundItem.findById(req.params.id).populate(
-      'finderId',
-      'name department'
-    );
+    if (!isValidUuid(req.params.id)) {
+      return res.status(400).json({ error: 'Invalid found item ID' });
+    }
+    const item = await FoundItem.findById(req.params.id);
     if (!item) {
       return res.status(404).json({ error: 'Found item report not found' });
     }
-    return res.json({ item: serializeFoundItem(item, req.user) });
+    const finder = await User.findById(item.finderId);
+    const enriched = {
+      ...item,
+      finderId: finder
+        ? { _id: finder.id, id: finder.id, name: finder.name, department: finder.department }
+        : item.finderId,
+    };
+    return res.json({ item: serializeFoundItem(enriched, req.user) });
   } catch (err) {
-    if (err.name === 'CastError') {
-      return res.status(400).json({ error: 'Invalid found item ID' });
-    }
     next(err);
   }
 }

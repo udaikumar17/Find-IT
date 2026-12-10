@@ -2,6 +2,8 @@ import { ITEM_CATEGORIES } from '../config/campusLocations.js';
 import { processNewLostItem } from '../agents/orchestratorAgent.js';
 import { processAndSaveImage } from '../middleware/upload.js';
 import { LostItem } from '../models/LostItem.js';
+import { isValidUuid } from '../models/repository.js';
+import { User } from '../models/User.js';
 import { cleanText, serializeLostItem } from '../utils/sanitize.js';
 
 export async function createLostItem(req, res, next) {
@@ -40,7 +42,7 @@ export async function createLostItem(req, res, next) {
     const { imageUrl, imageHash } = await processAndSaveImage(req.file);
 
     const lostItem = await LostItem.create({
-      userId: req.user._id,
+      userId: req.user.id,
       itemName,
       category,
       description,
@@ -54,17 +56,15 @@ export async function createLostItem(req, res, next) {
     });
 
     const workflow = await processNewLostItem(lostItem);
+    const freshItem = (await LostItem.findById(lostItem.id)) || lostItem;
 
     return res.status(201).json({
-      item: serializeLostItem(lostItem, req.user),
+      item: serializeLostItem(freshItem, req.user),
       workflowId: workflow.workflowId,
       matchesFound: workflow.matches.length,
       matches: workflow.matches,
     });
   } catch (err) {
-    if (err.name === 'ValidationError') {
-      return res.status(400).json({ error: err.message });
-    }
     next(err);
   }
 }
@@ -73,30 +73,16 @@ export async function getLostItems(req, res, next) {
   try {
     const page = Math.max(1, Number(req.query.page) || 1);
     const limit = Math.min(50, Math.max(1, Number(req.query.limit) || 12));
-    const filter = { isFlagged: false };
-
-    if (req.query.category && ITEM_CATEGORIES.includes(req.query.category)) {
-      filter.category = req.query.category;
-    }
-    if (req.query.status) {
-      filter.status = req.query.status;
-    }
-    if (req.query.search) {
-      const q = cleanText(req.query.search, 80);
-      filter.$or = [
-        { itemName: { $regex: q, $options: 'i' } },
-        { description: { $regex: q, $options: 'i' } },
-        { lastSeenLocation: { $regex: q, $options: 'i' } },
-      ];
-    }
+    const category =
+      req.query.category && ITEM_CATEGORIES.includes(req.query.category)
+        ? req.query.category
+        : undefined;
+    const status = req.query.status || undefined;
+    const search = req.query.search ? cleanText(req.query.search, 80) : undefined;
 
     const [items, total] = await Promise.all([
-      LostItem.find(filter)
-        .populate('userId', 'name department year')
-        .sort({ createdAt: -1 })
-        .skip((page - 1) * limit)
-        .limit(limit),
-      LostItem.countDocuments(filter),
+      LostItem.findMany({ category, status, search, isFlagged: false, limit, page }),
+      LostItem.count({ is_flagged: false }),
     ]);
 
     return res.json({
@@ -115,9 +101,7 @@ export async function getLostItems(req, res, next) {
 
 export async function getMyLostItems(req, res, next) {
   try {
-    const items = await LostItem.find({ userId: req.user._id }).sort({
-      createdAt: -1,
-    });
+    const items = await LostItem.findByUserId(req.user.id);
     return res.json({
       items: items.map((doc) => serializeLostItem(doc, req.user)),
     });
@@ -128,34 +112,42 @@ export async function getMyLostItems(req, res, next) {
 
 export async function getLostItemById(req, res, next) {
   try {
-    const item = await LostItem.findById(req.params.id).populate(
-      'userId',
-      'name department year'
-    );
+    if (!isValidUuid(req.params.id)) {
+      return res.status(400).json({ error: 'Invalid lost item ID' });
+    }
+    const item = await LostItem.findById(req.params.id);
     if (!item) {
       return res.status(404).json({ error: 'Lost item report not found' });
     }
-    return res.json({ item: serializeLostItem(item, req.user) });
+    const owner = await User.findById(item.userId);
+    const enriched = {
+      ...item,
+      userId: owner
+        ? { _id: owner.id, id: owner.id, name: owner.name, department: owner.department, year: owner.year }
+        : item.userId,
+    };
+    return res.json({ item: serializeLostItem(enriched, req.user) });
   } catch (err) {
-    if (err.name === 'CastError') {
-      return res.status(400).json({ error: 'Invalid lost item ID' });
-    }
     next(err);
   }
 }
 
 export async function updateLostItem(req, res, next) {
   try {
+    if (!isValidUuid(req.params.id)) {
+      return res.status(400).json({ error: 'Invalid lost item ID' });
+    }
     const item = await LostItem.findById(req.params.id);
     if (!item) {
       return res.status(404).json({ error: 'Lost item report not found' });
     }
 
-    const isOwner = item.userId.toString() === req.user._id.toString();
+    const isOwner = item.userId === req.user.id;
     if (!isOwner && req.user.role !== 'admin') {
       return res.status(403).json({ error: 'Not authorized to update this report' });
     }
 
+    const updates = {};
     const updatable = [
       'itemName',
       'description',
@@ -166,15 +158,15 @@ export async function updateLostItem(req, res, next) {
     ];
     for (const field of updatable) {
       if (req.body[field] !== undefined) {
-        item[field] = cleanText(req.body[field], 1200);
+        updates[field] = cleanText(req.body[field], 1200);
       }
     }
     if (req.body.status && ['open', 'recovered', 'closed'].includes(req.body.status)) {
-      item.status = req.body.status;
+      updates.status = req.body.status;
     }
 
-    await item.save();
-    return res.json({ item: serializeLostItem(item, req.user) });
+    const updated = await LostItem.updateById(item.id, updates);
+    return res.json({ item: serializeLostItem(updated, req.user) });
   } catch (err) {
     next(err);
   }
@@ -182,17 +174,20 @@ export async function updateLostItem(req, res, next) {
 
 export async function deleteLostItem(req, res, next) {
   try {
+    if (!isValidUuid(req.params.id)) {
+      return res.status(400).json({ error: 'Invalid lost item ID' });
+    }
     const item = await LostItem.findById(req.params.id);
     if (!item) {
       return res.status(404).json({ error: 'Lost item report not found' });
     }
 
-    const isOwner = item.userId.toString() === req.user._id.toString();
+    const isOwner = item.userId === req.user.id;
     if (!isOwner && req.user.role !== 'admin') {
       return res.status(403).json({ error: 'Not authorized to delete this report' });
     }
 
-    await item.deleteOne();
+    await LostItem.deleteById(item.id);
     return res.json({ message: 'Lost item report deleted' });
   } catch (err) {
     next(err);

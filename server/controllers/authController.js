@@ -18,22 +18,25 @@ export async function register(req, res, next) {
       });
     }
 
+    if (!/^\S+@\S+\.\S+$/.test(email)) {
+      return res
+        .status(400)
+        .json({ error: 'Please provide a valid college email address' });
+    }
+
     if (password.length < 6) {
       return res
         .status(400)
         .json({ error: 'Password must be at least 6 characters long' });
     }
 
-    const existing = await User.findOne({
-      $or: [{ email }, { studentId }],
-    });
+    const existing = await User.findByEmailOrStudentId(email, studentId);
     if (existing) {
       return res.status(409).json({
         error: 'An account with this college email or student ID already exists',
       });
     }
 
-    // Never allow self-registration as admin via public signup
     const user = await User.create({
       name,
       email,
@@ -47,7 +50,7 @@ export async function register(req, res, next) {
     const token = signToken(user);
     return res.status(201).json({
       token,
-      user: user.toSafeObject(),
+      user,
     });
   } catch (err) {
     if (err.name === 'ValidationError') {
@@ -68,15 +71,16 @@ export async function login(req, res, next) {
         .json({ error: 'College email and password are required' });
     }
 
-    const user = await User.findOne({ email }).select('+password');
+    const user = await User.findByEmailWithPassword(email);
     if (!user || !(await user.comparePassword(password))) {
       return res.status(401).json({ error: 'Invalid email or password' });
     }
 
-    const token = signToken(user);
+    const { passwordHash, comparePassword, ...safeUser } = user;
+    const token = signToken(safeUser);
     return res.json({
       token,
-      user: user.toSafeObject(),
+      user: safeUser,
     });
   } catch (err) {
     next(err);
@@ -84,5 +88,5 @@ export async function login(req, res, next) {
 }
 
 export async function getMe(req, res) {
-  return res.json({ user: req.user.toSafeObject() });
+  return res.json({ user: req.user });
 }

@@ -1,7 +1,6 @@
 import { fileURLToPath } from 'url';
 import { connectDB, disconnectDB } from '../config/db.js';
 import {
-  initiateClaimVerification,
   processNewFoundItem,
   processNewLostItem,
 } from '../agents/orchestratorAgent.js';
@@ -17,53 +16,52 @@ import { User } from '../models/User.js';
 export async function seedDemoData({ reset = true } = {}) {
   if (reset) {
     await Promise.all([
-      User.deleteMany({}),
-      LostItem.deleteMany({}),
-      FoundItem.deleteMany({}),
-      Match.deleteMany({}),
-      Claim.deleteMany({}),
-      Notification.deleteMany({}),
-      AgentLog.deleteMany({}),
-      ImageAnalysisCache.deleteMany({}),
+      Notification.clearAll(),
+      AgentLog.clearAll(),
+      Claim.clearAll(),
+      Match.clearAll(),
+      ImageAnalysisCache.clearAll(),
+      LostItem.clearAll(),
+      FoundItem.clearAll(),
+      User.clearAll(),
     ]);
   }
 
-  const [studentA, studentB, admin] = await User.create([
-    {
-      name: 'Aarav Sharma',
-      email: 'aarav.sharma@campus.edu',
-      studentId: 'STU202601',
-      password: 'Password123!',
-      department: 'Computer Science',
-      year: '3rd Year',
-      role: 'student',
-    },
-    {
-      name: 'Maya Patel',
-      email: 'maya.patel@campus.edu',
-      studentId: 'STU202602',
-      password: 'Password123!',
-      department: 'Electrical Engineering',
-      year: '2nd Year',
-      role: 'student',
-    },
-    {
-      name: 'Campus Security Admin',
-      email: 'admin@campus.edu',
-      studentId: 'ADM001',
-      password: 'AdminPassword123!',
-      department: 'Campus Safety & Student Affairs',
-      year: 'Staff',
-      role: 'admin',
-    },
-  ]);
+  const studentA = await User.create({
+    name: 'Aarav Sharma',
+    email: 'aarav.sharma@campus.edu',
+    studentId: 'STU202601',
+    password: 'Password123!',
+    department: 'Computer Science',
+    year: '3rd Year',
+    role: 'student',
+  });
+
+  const studentB = await User.create({
+    name: 'Maya Patel',
+    email: 'maya.patel@campus.edu',
+    studentId: 'STU202602',
+    password: 'Password123!',
+    department: 'Electrical Engineering',
+    year: '2nd Year',
+    role: 'student',
+  });
+
+  const admin = await User.create({
+    name: 'Campus Security Admin',
+    email: 'admin@campus.edu',
+    studentId: 'ADM001',
+    password: 'AdminPassword123!',
+    department: 'Campus Safety & Student Affairs',
+    year: 'Staff',
+    role: 'admin',
+  });
 
   const now = Date.now();
   const hoursAgo = (h) => new Date(now - h * 60 * 60 * 1000);
 
-  // Student A lost backpack + Student B found matching backpack
   const lostBackpack = await LostItem.create({
-    userId: studentA._id,
+    userId: studentA.id,
     itemName: 'Black Lenovo Backpack',
     category: 'Bag & Backpack',
     description:
@@ -77,7 +75,7 @@ export async function seedDemoData({ reset = true } = {}) {
   });
 
   const foundBackpack = await FoundItem.create({
-    finderId: studentB._id,
+    finderId: studentB.id,
     category: 'Bag & Backpack',
     description:
       'Dark black college bag with a red accessory attached on the side zipper.',
@@ -89,9 +87,8 @@ export async function seedDemoData({ reset = true } = {}) {
       'Inside the main pocket is a blue spiral Algorithms notebook with initials AS and a silver USB-C hub in the front zip pocket.',
   });
 
-  // Additional campus items for rich demo experience
   const lostEarbuds = await LostItem.create({
-    userId: studentA._id,
+    userId: studentA.id,
     itemName: 'Sony Wireless Earbuds Case',
     category: 'Earbuds & Headphones',
     description: 'Matte black wireless earbuds charging case with light scuff mark.',
@@ -104,7 +101,7 @@ export async function seedDemoData({ reset = true } = {}) {
   });
 
   const foundWallet = await FoundItem.create({
-    finderId: studentB._id,
+    finderId: studentB.id,
     category: 'Wallet',
     description: 'Brown leather bifold wallet found near seating booth.',
     colour: 'Brown',
@@ -119,12 +116,10 @@ export async function seedDemoData({ reset = true } = {}) {
   await processNewLostItem(lostEarbuds);
   await processNewFoundItem(foundWallet);
 
-  // Also initiate a sample claim on the backpack match? Leave backpack ready to claim OR create a separate claimed item?
-  // Leaving the backpack match in 'pending' state lets judges click "Claim Item" and test live verification immediately!
-  const backpackMatch = await Match.findOne({
-    lostItemId: lostBackpack._id,
-    foundItemId: foundBackpack._id,
-  });
+  const backpackMatch = await Match.findOneByPair(
+    lostBackpack.id,
+    foundBackpack.id
+  );
 
   return {
     users: { studentA, studentB, admin },

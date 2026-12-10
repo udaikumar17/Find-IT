@@ -7,11 +7,14 @@ import { seedDemoData } from './utils/seed.js';
 async function startServer() {
   const dbInfo = await connectDB();
   console.log(
-    `[FindIt AI] Database connected (${dbInfo.isMemoryDb ? 'In-Memory Demo MongoDB' : 'MongoDB'})`
+    `[FindIt AI] Database connected (${
+      dbInfo.isMemoryDb
+        ? 'Local In-Memory Supabase Demo Store'
+        : 'Supabase PostgreSQL'
+    })`
   );
 
-  // Auto-seed realistic demo accounts & campus items when database is empty
-  const userCount = await User.countDocuments();
+  const userCount = await User.count();
   if (userCount === 0 && process.env.AUTO_SEED_DEMO !== 'false') {
     await seedDemoData({ reset: false });
     console.log('[FindIt AI] Seeded campus demo accounts and sample Lost & Found workflow.');

@@ -1,48 +1,84 @@
-import mongoose from 'mongoose';
-import { config } from './env.js';
+import { createClient } from '@supabase/supabase-js';
+import { config, isSupabaseConfigured } from './env.js';
 
-let memoryServer = null;
+let supabaseClient = null;
 let usingMemoryDb = false;
 
-export async function connectDB(overrideUri) {
-  if (mongoose.connection.readyState === 1) {
-    return { uri: mongoose.connection.host, isMemoryDb: usingMemoryDb };
+const TABLES = [
+  'users',
+  'lost_items',
+  'found_items',
+  'matches',
+  'claims',
+  'notifications',
+  'agent_logs',
+  'image_analysis_cache',
+];
+
+const memoryTables = new Map(TABLES.map((name) => [name, []]));
+
+export function getMemoryTable(tableName) {
+  if (!memoryTables.has(tableName)) {
+    memoryTables.set(tableName, []);
   }
+  return memoryTables.get(tableName);
+}
 
-  const targetUri = overrideUri || config.mongoUri;
-
-  try {
-    await mongoose.connect(targetUri, {
-      serverSelectionTimeoutMS: 3000,
-    });
-    usingMemoryDb = false;
-    return { uri: targetUri, isMemoryDb: false };
-  } catch (err) {
-    if (!config.allowMemoryDbFallback || config.nodeEnv === 'production') {
-      throw err;
-    }
-
-    const { MongoMemoryServer } = await import('mongodb-memory-server');
-    memoryServer = await MongoMemoryServer.create();
-    const memUri = memoryServer.getUri();
-    await mongoose.connect(memUri);
-    usingMemoryDb = true;
-    console.warn(
-      '[FindIt AI] Local MongoDB unavailable; running with in-memory MongoDB demo database.'
-    );
-    return { uri: memUri, isMemoryDb: true };
+export function clearMemoryDatabase() {
+  for (const name of TABLES) {
+    memoryTables.set(name, []);
   }
 }
 
+export async function connectDB() {
+  if (isSupabaseConfigured()) {
+    const client = createClient(
+      config.supabaseUrl,
+      config.supabaseServiceRoleKey,
+      {
+        auth: {
+          persistSession: false,
+          autoRefreshToken: false,
+        },
+      }
+    );
+
+    const { error } = await client.from('users').select('id').limit(1);
+    if (!error) {
+      supabaseClient = client;
+      usingMemoryDb = false;
+      return { provider: 'supabase', isMemoryDb: false };
+    }
+
+    if (!config.allowMemoryDbFallback || config.nodeEnv === 'production') {
+      throw new Error(`Supabase connection failed: ${error.message}`);
+    }
+    console.warn(
+      `[FindIt AI] Supabase unreachable (${error.message}); running with local in-memory relational demo store.`
+    );
+  } else if (!config.allowMemoryDbFallback || config.nodeEnv === 'production') {
+    throw new Error(
+      'SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY are required in production.'
+    );
+  } else {
+    console.warn(
+      '[FindIt AI] Supabase credentials not configured; running with local in-memory relational demo store.'
+    );
+  }
+
+  supabaseClient = null;
+  usingMemoryDb = true;
+  return { provider: 'memory-supabase-demo', isMemoryDb: true };
+}
+
 export async function disconnectDB() {
-  if (mongoose.connection.readyState !== 0) {
-    await mongoose.disconnect();
-  }
-  if (memoryServer) {
-    await memoryServer.stop();
-    memoryServer = null;
-  }
+  supabaseClient = null;
   usingMemoryDb = false;
+  clearMemoryDatabase();
+}
+
+export function getSupabaseClient() {
+  return supabaseClient;
 }
 
 export function isUsingMemoryDb() {

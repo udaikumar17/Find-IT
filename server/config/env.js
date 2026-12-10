@@ -16,7 +16,21 @@ export const config = {
   nodeEnv: process.env.NODE_ENV || 'development',
   port: Number(process.env.PORT) || 5000,
   clientUrl: process.env.CLIENT_URL || 'http://localhost:5173',
-  mongoUri: process.env.MONGODB_URI || 'mongodb://127.0.0.1:27017/findit-ai',
+  supabaseUrl:
+    process.env.SUPABASE_URL &&
+    !process.env.SUPABASE_URL.includes('your-project-ref')
+      ? process.env.SUPABASE_URL.trim()
+      : '',
+  supabaseServiceRoleKey:
+    process.env.SUPABASE_SERVICE_ROLE_KEY &&
+    !process.env.SUPABASE_SERVICE_ROLE_KEY.startsWith('your_supabase')
+      ? process.env.SUPABASE_SERVICE_ROLE_KEY.trim()
+      : '',
+  supabaseAnonKey:
+    process.env.SUPABASE_ANON_KEY &&
+    !process.env.SUPABASE_ANON_KEY.startsWith('your_supabase')
+      ? process.env.SUPABASE_ANON_KEY.trim()
+      : '',
   allowMemoryDbFallback: process.env.ALLOW_MEMORY_DB_FALLBACK !== 'false',
   jwtSecret:
     process.env.JWT_SECRET ||
@@ -44,4 +58,12 @@ export const config = {
 
 export function isGeminiConfigured() {
   return Boolean(config.geminiApiKey && config.geminiApiKey.trim().length > 10);
+}
+
+export function isSupabaseConfigured() {
+  return Boolean(
+    config.supabaseUrl &&
+      config.supabaseServiceRoleKey &&
+      config.supabaseServiceRoleKey.length > 20
+  );
 }

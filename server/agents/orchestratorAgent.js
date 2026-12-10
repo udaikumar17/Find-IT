@@ -39,9 +39,6 @@ async function recordAgentLog({
   });
 }
 
-/**
- * Evaluates a single lost/found pair across Vision, Description, Context, and Matching agents.
- */
 async function evaluateCandidatePair({ workflowId, lostItem, foundItem }) {
   const visionResult = await compareImages({ lostItem, foundItem });
   await recordAgentLog({
@@ -49,7 +46,7 @@ async function evaluateCandidatePair({ workflowId, lostItem, foundItem }) {
     stage: 'Step 4: Vision Comparison',
     agentName: 'VisionAgent',
     task: 'Compare lost and found item visuals',
-    inputReference: { lostItemId: lostItem._id, foundItemId: foundItem._id },
+    inputReference: { lostItemId: lostItem.id, foundItemId: foundItem.id },
     output: {
       similarityScore: visionResult.similarityScore,
       sameObjectLikelihood: visionResult.sameObjectLikelihood,
@@ -65,7 +62,7 @@ async function evaluateCandidatePair({ workflowId, lostItem, foundItem }) {
     stage: 'Step 5: Description Semantic Analysis',
     agentName: 'DescriptionAgent',
     task: 'Compare semantic similarity of descriptions',
-    inputReference: { lostItemId: lostItem._id, foundItemId: foundItem._id },
+    inputReference: { lostItemId: lostItem.id, foundItemId: foundItem.id },
     output: {
       similarityScore: descriptionResult.similarityScore,
       matchedConcepts: descriptionResult.matchedConcepts,
@@ -85,7 +82,7 @@ async function evaluateCandidatePair({ workflowId, lostItem, foundItem }) {
     stage: 'Step 6: Context & Proximity Evaluation',
     agentName: 'ContextAgent',
     task: 'Evaluate campus location proximity and timestamp delta',
-    inputReference: { lostItemId: lostItem._id, foundItemId: foundItem._id },
+    inputReference: { lostItemId: lostItem.id, foundItemId: foundItem.id },
     output: {
       locationScore: contextResult.locationScore,
       timeScore: contextResult.timeScore,
@@ -108,7 +105,7 @@ async function evaluateCandidatePair({ workflowId, lostItem, foundItem }) {
     stage: 'Step 7: Weighted Matching & Ranking',
     agentName: 'MatchingAgent',
     task: 'Compute weighted confidence score and filter incompatible candidates',
-    inputReference: { lostItemId: lostItem._id, foundItemId: foundItem._id },
+    inputReference: { lostItemId: lostItem.id, foundItemId: foundItem.id },
     output: {
       overallScore: matchResult.overallScore,
       confidenceTier: matchResult.confidenceTier,
@@ -123,36 +120,29 @@ async function evaluateCandidatePair({ workflowId, lostItem, foundItem }) {
     return null;
   }
 
-  const savedMatch = await Match.findOneAndUpdate(
-    { lostItemId: lostItem._id, foundItemId: foundItem._id },
-    {
-      $set: {
-        imageScore: matchResult.imageScore,
-        descriptionScore: matchResult.descriptionScore,
-        locationScore: matchResult.locationScore,
-        timeScore: matchResult.timeScore,
-        overallScore: matchResult.overallScore,
-        confidenceTier: matchResult.confidenceTier,
-        explanation: matchResult.explanation,
-        isSimulatedAI: matchResult.isSimulatedAI,
-        agentResults: {
-          vision: visionResult,
-          description: descriptionResult,
-          context: contextResult,
-        },
-      },
-      $setOnInsert: { status: 'pending' },
+  const savedMatch = await Match.upsertPair({
+    lostItemId: lostItem.id,
+    foundItemId: foundItem.id,
+    imageScore: matchResult.imageScore,
+    descriptionScore: matchResult.descriptionScore,
+    locationScore: matchResult.locationScore,
+    timeScore: matchResult.timeScore,
+    overallScore: matchResult.overallScore,
+    confidenceTier: matchResult.confidenceTier,
+    explanation: matchResult.explanation,
+    isSimulatedAI: matchResult.isSimulatedAI,
+    agentResults: {
+      vision: visionResult,
+      description: descriptionResult,
+      context: contextResult,
     },
-    { upsert: true, new: true }
-  );
+  });
 
   if (lostItem.status === 'open') {
-    lostItem.status = 'matched';
-    await lostItem.save();
+    await LostItem.updateById(lostItem.id, { status: 'matched' });
   }
   if (foundItem.status === 'open') {
-    foundItem.status = 'matched';
-    await foundItem.save();
+    await FoundItem.updateById(foundItem.id, { status: 'matched' });
   }
 
   if (matchResult.overallScore >= 50) {
@@ -166,7 +156,7 @@ async function evaluateCandidatePair({ workflowId, lostItem, foundItem }) {
       stage: 'Step 9: Automated Notification',
       agentName: 'NotificationAgent',
       task: 'Notify owner and finder about potential match',
-      inputReference: { matchId: savedMatch._id },
+      inputReference: { matchId: savedMatch.id },
       output: { notificationsCreated: notifications.length },
       executionTime: 5,
     });
@@ -175,19 +165,16 @@ async function evaluateCandidatePair({ workflowId, lostItem, foundItem }) {
   return savedMatch;
 }
 
-/**
- * Orchestrator Agent: coordinates workflow after a new Lost Item submission.
- */
 export async function processNewLostItem(lostItem) {
   const workflowStart = Date.now();
-  const workflowId = `wf_lost_${lostItem._id}_${Date.now()}`;
+  const workflowId = `wf_lost_${lostItem.id}_${Date.now()}`;
 
   await recordAgentLog({
     workflowId,
     stage: 'Step 3: Orchestrator Triggered',
     agentName: 'OrchestratorAgent',
     task: 'Initiate multi-agent matching workflow for new lost item',
-    inputReference: { lostItemId: lostItem._id, category: lostItem.category },
+    inputReference: { lostItemId: lostItem.id, category: lostItem.category },
     output: { itemName: lostItem.itemName },
   });
 
@@ -202,15 +189,14 @@ export async function processNewLostItem(lostItem) {
         description: lostItem.description,
       },
     });
-    lostItem.imageAnalysis = analysis;
-    await lostItem.save();
+    lostItem = await LostItem.updateById(lostItem.id, { imageAnalysis: analysis });
 
     await recordAgentLog({
       workflowId,
       stage: 'Step 4: Vision Image Feature Extraction',
       agentName: 'VisionAgent',
       task: 'Analyze lost item image',
-      inputReference: { lostItemId: lostItem._id, cached: analysis.cached },
+      inputReference: { lostItemId: lostItem.id, cached: analysis.cached },
       output: {
         primaryColour: analysis.primaryColour,
         category: analysis.category,
@@ -221,16 +207,9 @@ export async function processNewLostItem(lostItem) {
     });
   }
 
-  const candidateFoundItems = await FoundItem.find({
-    status: { $in: ['open', 'matched'] },
-    isFlagged: false,
-    $or: [
-      { category: lostItem.category },
-      { category: 'Other Accessories' },
-    ],
-  })
-    .sort({ createdAt: -1 })
-    .limit(20);
+  const candidateFoundItems = await FoundItem.findCandidatesForCategory(
+    lostItem.category
+  );
 
   const matches = [];
   for (const foundItem of candidateFoundItems) {
@@ -249,7 +228,10 @@ export async function processNewLostItem(lostItem) {
     stage: 'Step 8: Workflow Complete',
     agentName: 'OrchestratorAgent',
     task: 'Completed lost-item matching pipeline',
-    inputReference: { lostItemId: lostItem._id, candidatesEvaluated: candidateFoundItems.length },
+    inputReference: {
+      lostItemId: lostItem.id,
+      candidatesEvaluated: candidateFoundItems.length,
+    },
     output: { matchesCreatedOrUpdated: matches.length },
     executionTime: Date.now() - workflowStart,
   });
@@ -257,19 +239,16 @@ export async function processNewLostItem(lostItem) {
   return { workflowId, matches };
 }
 
-/**
- * Orchestrator Agent: coordinates workflow after a new Found Item submission.
- */
 export async function processNewFoundItem(foundItem) {
   const workflowStart = Date.now();
-  const workflowId = `wf_found_${foundItem._id}_${Date.now()}`;
+  const workflowId = `wf_found_${foundItem.id}_${Date.now()}`;
 
   await recordAgentLog({
     workflowId,
     stage: 'Step 3: Orchestrator Triggered',
     agentName: 'OrchestratorAgent',
     task: 'Initiate multi-agent matching workflow for new found item',
-    inputReference: { foundItemId: foundItem._id, category: foundItem.category },
+    inputReference: { foundItemId: foundItem.id, category: foundItem.category },
     output: { foundLocation: foundItem.foundLocation },
   });
 
@@ -284,15 +263,16 @@ export async function processNewFoundItem(foundItem) {
         description: foundItem.description,
       },
     });
-    foundItem.imageAnalysis = analysis;
-    await foundItem.save();
+    foundItem = await FoundItem.updateById(foundItem.id, {
+      imageAnalysis: analysis,
+    });
 
     await recordAgentLog({
       workflowId,
       stage: 'Step 4: Vision Image Feature Extraction',
       agentName: 'VisionAgent',
       task: 'Analyze found item image',
-      inputReference: { foundItemId: foundItem._id, cached: analysis.cached },
+      inputReference: { foundItemId: foundItem.id, cached: analysis.cached },
       output: {
         primaryColour: analysis.primaryColour,
         category: analysis.category,
@@ -303,16 +283,9 @@ export async function processNewFoundItem(foundItem) {
     });
   }
 
-  const candidateLostItems = await LostItem.find({
-    status: { $in: ['open', 'matched'] },
-    isFlagged: false,
-    $or: [
-      { category: foundItem.category },
-      { category: 'Other Accessories' },
-    ],
-  })
-    .sort({ createdAt: -1 })
-    .limit(20);
+  const candidateLostItems = await LostItem.findCandidatesForCategory(
+    foundItem.category
+  );
 
   const matches = [];
   for (const lostItem of candidateLostItems) {
@@ -331,7 +304,10 @@ export async function processNewFoundItem(foundItem) {
     stage: 'Step 8: Workflow Complete',
     agentName: 'OrchestratorAgent',
     task: 'Completed found-item matching pipeline',
-    inputReference: { foundItemId: foundItem._id, candidatesEvaluated: candidateLostItems.length },
+    inputReference: {
+      foundItemId: foundItem.id,
+      candidatesEvaluated: candidateLostItems.length,
+    },
     output: { matchesCreatedOrUpdated: matches.length },
     executionTime: Date.now() - workflowStart,
   });
@@ -339,23 +315,23 @@ export async function processNewFoundItem(foundItem) {
   return { workflowId, matches };
 }
 
-/**
- * Step 10 & 11: Initiate ownership claim and generate private verification questions.
- */
 export async function initiateClaimVerification({ match, claimant }) {
-  const workflowId = `wf_claim_${match._id}_${Date.now()}`;
-  const lostItem = await LostItem.findById(match.lostItemId);
-  const foundItem = await FoundItem.findById(match.foundItemId);
+  const workflowId = `wf_claim_${match.id}_${Date.now()}`;
+  const lostItem = await LostItem.findById(
+    match.lostItemId?.id || match.lostItemId
+  );
+  const foundItem = await FoundItem.findById(
+    match.foundItemId?.id || match.foundItemId
+  );
 
   if (!lostItem || !foundItem) {
     throw new Error('Associated lost or found item no longer exists');
   }
 
-  const existing = await Claim.findOne({
-    matchId: match._id,
-    claimantId: claimant._id,
-    status: { $in: ['pending_questions', 'pending_review', 'approved_pending_handover'] },
-  });
+  const existing = await Claim.findActiveForMatchAndClaimant(
+    match.id,
+    claimant.id
+  );
   if (existing) {
     return existing;
   }
@@ -367,54 +343,52 @@ export async function initiateClaimVerification({ match, claimant }) {
     stage: 'Step 11: Verification Question Generation',
     agentName: 'VerificationAgent',
     task: 'Generate private ownership verification questions',
-    inputReference: { matchId: match._id, claimantId: claimant._id },
+    inputReference: { matchId: match.id, claimantId: claimant.id },
     output: { questionCount: generated.questions.length },
     isSimulatedAI: generated.isSimulatedAI,
     executionTime: generated.executionTimeMs,
   });
 
   const claim = await Claim.create({
-    matchId: match._id,
-    claimantId: claimant._id,
+    matchId: match.id,
+    claimantId: claimant.id,
     verificationQuestions: generated.questions,
     status: 'pending_questions',
   });
 
-  match.status = 'claimed';
-  await match.save();
-
-  lostItem.status = 'claim_pending';
-  foundItem.status = 'claim_pending';
-  await Promise.all([lostItem.save(), foundItem.save()]);
+  await Promise.all([
+    Match.updateById(match.id, { status: 'claimed' }),
+    LostItem.updateById(lostItem.id, { status: 'claim_pending' }),
+    FoundItem.updateById(foundItem.id, { status: 'claim_pending' }),
+  ]);
 
   await notifyUser({
-    userId: claimant._id,
+    userId: claimant.id,
     title: 'Ownership verification pending',
     message: `Please answer ${generated.questions.length} private verification questions to prove ownership of your ${foundItem.category}.`,
     type: 'verification_pending',
-    link: `/verify/${claim._id}`,
-    relatedMatchId: match._id,
-    relatedClaimId: claim._id,
+    link: `/verify/${claim.id}`,
+    relatedMatchId: match.id,
+    relatedClaimId: claim.id,
   });
 
   return claim;
 }
 
-/**
- * Step 11 & 12: Evaluate claimant's private answers, handle rate limits & escalation.
- */
 export async function processVerificationSubmission({ claim, answers }) {
-  const workflowId = `wf_verify_${claim._id}_${Date.now()}`;
+  const workflowId = `wf_verify_${claim.id}_${Date.now()}`;
   const MAX_ATTEMPTS = 3;
 
   if (claim.attemptCount >= MAX_ATTEMPTS || claim.status === 'pending_review') {
+    let latest = claim;
     if (claim.status !== 'pending_review') {
-      claim.status = 'pending_review';
-      claim.adminNotes =
-        'Automatically escalated after reaching maximum verification attempts.';
-      await claim.save();
+      latest = await Claim.updateById(claim.id, {
+        status: 'pending_review',
+        adminNotes:
+          'Automatically escalated after reaching maximum verification attempts.',
+      });
     }
-    return { claim, rateLimited: true };
+    return { claim: latest, rateLimited: true };
   }
 
   const match = await Match.findById(claim.matchId);
@@ -428,113 +402,111 @@ export async function processVerificationSubmission({ claim, answers }) {
     foundItem,
   });
 
-  claim.verificationAnswers = answers;
-  claim.verificationResults = evaluation;
-  claim.attemptCount += 1;
-  claim.lastAttemptAt = new Date();
+  const nextAttempts = (claim.attemptCount || 0) + 1;
+  const patch = {
+    verificationAnswers: answers,
+    verificationResults: evaluation,
+    attemptCount: nextAttempts,
+    lastAttemptAt: new Date(),
+  };
 
   if (evaluation.verdict === 'verified') {
-    claim.status = 'approved_pending_handover';
-    claim.handoverCode = crypto.randomBytes(3).toString('hex').toUpperCase();
-    match.status = 'verified';
-    await match.save();
+    patch.status = 'approved_pending_handover';
+    patch.handoverCode = crypto.randomBytes(3).toString('hex').toUpperCase();
+    await Match.updateById(match.id, { status: 'verified' });
 
     await notifyUser({
       userId: claim.claimantId,
       title: 'Claim approved for handover',
-      message: `Your ownership verification succeeded (${evaluation.score}%). Handover code: ${claim.handoverCode}. Coordinate with campus desk/admin to complete recovery.`,
+      message: `Your ownership verification succeeded (${evaluation.score}%). Handover code: ${patch.handoverCode}. Coordinate with campus desk/admin to complete recovery.`,
       type: 'claim_approved',
-      link: `/verify/${claim._id}`,
-      relatedMatchId: match._id,
-      relatedClaimId: claim._id,
+      link: `/verify/${claim.id}`,
+      relatedMatchId: match.id,
+      relatedClaimId: claim.id,
     });
   } else if (
     evaluation.verdict === 'uncertain' ||
-    claim.attemptCount >= MAX_ATTEMPTS
+    nextAttempts >= MAX_ATTEMPTS
   ) {
-    claim.status = 'pending_review';
+    patch.status = 'pending_review';
     await notifyUser({
       userId: claim.claimantId,
       title: 'Claim sent for administrator review',
       message:
         'Your verification responses require human administrator review before handover can be authorized.',
       type: 'claim_escalated',
-      link: `/verify/${claim._id}`,
-      relatedMatchId: match._id,
-      relatedClaimId: claim._id,
+      link: `/verify/${claim.id}`,
+      relatedMatchId: match.id,
+      relatedClaimId: claim.id,
     });
 
-    const admins = await User.find({ role: 'admin' }).select('_id');
+    const admins = await User.findAdmins();
     for (const admin of admins) {
       await notifyUser({
-        userId: admin._id,
+        userId: admin.id,
         title: 'Ownership claim requires review',
         message: `Claim for ${foundItem.category} scored ${evaluation.score}% (${evaluation.verdict}) and requires admin decision.`,
         type: 'claim_escalated',
         link: '/admin',
-        relatedMatchId: match._id,
-        relatedClaimId: claim._id,
+        relatedMatchId: match.id,
+        relatedClaimId: claim.id,
       });
     }
   } else {
-    claim.status = 'pending_questions';
+    patch.status = 'pending_questions';
     await notifyUser({
       userId: claim.claimantId,
       title: 'Verification attempt unsuccessful',
       message: `Answers did not sufficiently match private records (${
-        MAX_ATTEMPTS - claim.attemptCount
+        MAX_ATTEMPTS - nextAttempts
       } attempts remaining).`,
       type: 'claim_rejected',
-      link: `/verify/${claim._id}`,
-      relatedMatchId: match._id,
-      relatedClaimId: claim._id,
+      link: `/verify/${claim.id}`,
+      relatedMatchId: match.id,
+      relatedClaimId: claim.id,
     });
   }
 
-  await claim.save();
+  const updatedClaim = await Claim.updateById(claim.id, patch);
 
   await recordAgentLog({
     workflowId,
     stage: 'Step 11: Ownership Verification Evaluation',
     agentName: 'VerificationAgent',
     task: 'Evaluate claimant private answers',
-    inputReference: { claimId: claim._id, attemptCount: claim.attemptCount },
+    inputReference: { claimId: claim.id, attemptCount: updatedClaim.attemptCount },
     output: {
       score: evaluation.score,
       verdict: evaluation.verdict,
-      newStatus: claim.status,
+      newStatus: updatedClaim.status,
     },
     isSimulatedAI: evaluation.isSimulatedAI,
     executionTime: evaluation.executionTimeMs,
   });
 
-  return { claim, rateLimited: false };
+  return { claim: updatedClaim, rateLimited: false };
 }
 
-/**
- * Step 13: Confirm item recovery and notify owner + finder.
- */
 export async function completeRecoveryHandover({ claim, adminNotes = '' }) {
-  const workflowId = `wf_recover_${claim._id}_${Date.now()}`;
+  const workflowId = `wf_recover_${claim.id}_${Date.now()}`;
   const match = await Match.findById(claim.matchId);
-  const lostItem = await LostItem.findById(match.lostItemId);
-  const foundItem = await FoundItem.findById(match.foundItemId);
+  const lostItem = match ? await LostItem.findById(match.lostItemId) : null;
+  const foundItem = match ? await FoundItem.findById(match.foundItemId) : null;
 
-  claim.status = 'recovered';
-  claim.recoveredAt = new Date();
-  if (adminNotes) claim.adminNotes = adminNotes;
-  await claim.save();
+  const updatedClaim = await Claim.updateById(claim.id, {
+    status: 'recovered',
+    recoveredAt: new Date(),
+    ...(adminNotes ? { adminNotes } : {}),
+  });
 
-  match.status = 'recovered';
-  await match.save();
-
+  if (match) {
+    await Match.updateById(match.id, { status: 'recovered' });
+  }
   if (lostItem) {
-    lostItem.status = 'recovered';
-    await lostItem.save();
+    await LostItem.updateById(lostItem.id, { status: 'recovered' });
   }
   if (foundItem) {
-    foundItem.status = 'recovered';
-    await foundItem.save();
+    await FoundItem.updateById(foundItem.id, { status: 'recovered' });
   }
 
   if (lostItem?.userId) {
@@ -543,9 +515,9 @@ export async function completeRecoveryHandover({ claim, adminNotes = '' }) {
       title: 'Item marked as recovered',
       message: `Your lost "${lostItem.itemName}" has been confirmed as recovered!`,
       type: 'item_recovered',
-      link: `/verify/${claim._id}`,
-      relatedMatchId: match._id,
-      relatedClaimId: claim._id,
+      link: `/verify/${updatedClaim.id}`,
+      relatedMatchId: match?.id || null,
+      relatedClaimId: updatedClaim.id,
     });
   }
 
@@ -559,8 +531,8 @@ export async function completeRecoveryHandover({ claim, adminNotes = '' }) {
       message: `Thank you! The ${foundItem.category} you reported has been verified and returned to its rightful owner.`,
       type: 'item_recovered',
       link: '/my-reports',
-      relatedMatchId: match._id,
-      relatedClaimId: claim._id,
+      relatedMatchId: match?.id || null,
+      relatedClaimId: updatedClaim.id,
     });
   }
 
@@ -569,10 +541,10 @@ export async function completeRecoveryHandover({ claim, adminNotes = '' }) {
     stage: 'Step 13: Recovery Confirmed',
     agentName: 'OrchestratorAgent',
     task: 'Finalize item recovery and close match workflow',
-    inputReference: { claimId: claim._id, matchId: match._id },
-    output: { recoveredAt: claim.recoveredAt },
+    inputReference: { claimId: updatedClaim.id, matchId: match?.id },
+    output: { recoveredAt: updatedClaim.recoveredAt },
     executionTime: 5,
   });
 
-  return claim;
+  return updatedClaim;
 }
