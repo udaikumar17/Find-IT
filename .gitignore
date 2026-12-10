@@ -1,0 +1,29 @@
+# Dependencies
+node_modules/
+*/node_modules/
+
+# Build outputs
+dist/
+*/dist/
+build/
+*/build/
+
+# Environment variables
+.env
+*.env
+!.env.example
+*/.env
+!*/.env.example
+
+# Uploaded files & runtime artifacts
+uploads/
+server/uploads/
+*.log
+npm-debug.log*
+coverage/
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
